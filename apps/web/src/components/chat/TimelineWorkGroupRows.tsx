@@ -624,52 +624,57 @@ export function LiveWorkEntryTimelineRow({
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
-  const thoughtLine =
-    row.thought && !row.expanded
-      ? liveThoughtLine(sliceThoughtPreviewSource(row.thought.detail ?? ""))
-      : "";
-  const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
+  const rawThoughtSource =
+    !row.expanded && row.thought
+      ? sliceThoughtPreviewSource(row.thought.detail ?? "")
+      : !row.expanded && row.entry.itemType === "reasoning"
+        ? sliceThoughtPreviewSource(row.entry.detail ?? "")
+        : "";
+  const thoughtLine = rawThoughtSource.trim();
+  const thoughtIsStatus = thoughtLine !== "" && (row.entry === row.thought || row.entry.itemType === "reasoning");
 
   return (
     <button
       type="button"
       className={cn(
-        "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-        thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
+        "group/live-work flex w-full max-w-full cursor-pointer rounded-xl text-left transition-transform duration-100 ease-out active:scale-[0.992] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        thoughtLine ? "flex-col items-start gap-1" : "min-h-6 items-center",
       )}
       aria-label={
         failed
-          ? gt`${{ label: `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? label}` }}, tool call failed`
+          ? gt`${{ label: `${thoughtLine ? `${liveThoughtLine(thoughtLine)} ` : ""}${threadLabel?.text ?? label}` }}, tool call failed`
           : undefined
       }
       aria-expanded={row.expanded}
       onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
     >
       {thoughtLine ? (
-        <WorkLogRow
-          icon={
-            <span className="flex size-4 items-center justify-center text-icon-muted">
-              <ToolActivityIconView
-                icon={undefined}
-                fallbackName="brain"
-                className="block size-4 shrink-0 stroke-2"
-                muted
-              />
-            </span>
-          }
-          label={
-            <span className="line-clamp-4">
-              <ChatMarkdown
-                inline
-                text={thoughtLine}
-                cwd={ctx.markdownCwd}
-                parseRawHtml={false}
-                extensions={thoughtPreviewMarkdown(gt`Thought`)}
-              />
-            </span>
-          }
-          wrapLabel
-        />
+        <div className="w-full rounded-xl border border-border/45 bg-muted/35 px-3 py-2 backdrop-blur-md">
+          <WorkLogRow
+            icon={
+              <span className="flex size-4 items-center justify-center text-icon-muted">
+                <ToolActivityIconView
+                  icon={undefined}
+                  fallbackName="brain"
+                  className="block size-4 shrink-0 stroke-2"
+                  muted
+                />
+              </span>
+            }
+            label={
+              <div className="line-clamp-6 text-xs/5 tracking-normal text-foreground/85">
+                <ChatMarkdown
+                  inline
+                  text={thoughtLine}
+                  cwd={ctx.markdownCwd}
+                  parseRawHtml={false}
+                  extensions={thoughtPreviewMarkdown(gt`Thought`)}
+                />
+              </div>
+            }
+            wrapLabel
+          />
+        </div>
       ) : null}
       <LiveActivityRow
         label={
@@ -712,17 +717,39 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const previewLine =
+    !row.expanded && row.thoughtPreview && row.summaryKind !== "reasoning"
+      ? liveThoughtLine(sliceThoughtPreviewSource(row.thoughtPreview))
+      : "";
   return (
-    <WorkGroupHeader
-      label={row.summary}
-      iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
-      toolIcon={row.toolIcon}
-      failed={row.hasFailure}
-      expanded={row.expanded}
-      createdAt={row.createdAt}
-      timestampFormat={ctx.timestampFormat}
-      onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
-    />
+    <div className="flex flex-col gap-0.5">
+      {previewLine ? (
+        <button
+          type="button"
+          onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-muted-foreground/85 transition-colors hover:bg-muted/40 active:scale-[0.995]"
+        >
+          <ToolActivityIconView
+            icon={undefined}
+            fallbackName="brain"
+            className="size-3.5 shrink-0 stroke-2 text-icon-muted"
+            muted
+          />
+          <span className="min-w-0 flex-1 truncate">{previewLine || gt`Thought`}</span>
+        </button>
+      ) : null}
+      <WorkGroupHeader
+        label={row.summary}
+        iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
+        toolIcon={row.toolIcon}
+        failed={row.hasFailure}
+        expanded={row.expanded}
+        createdAt={row.createdAt}
+        timestampFormat={ctx.timestampFormat}
+        onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      />
+    </div>
   );
 }
 

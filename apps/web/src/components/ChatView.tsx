@@ -344,6 +344,8 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
+import { ThreadPlanSheetButton } from "./chat/ThreadPlanSheetButton";
+import { registerOrchestrationDispatcher } from "./orchestration/orchestrationStudioBus";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
@@ -3382,6 +3384,17 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  const dispatchDetachedPipelinePromptStable = useStableCallback((prompt: string) => {
+    const sendContext = composerRef.current?.getSendContext();
+    if (!sendContext) return false;
+    void onSend(undefined, "auto", "foreground", undefined, { prompt, sendContext });
+    return true;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the active thread's detached prompt dispatcher for OrchestrationStudioSheet while mounted
+  useEffect(
+    () => registerOrchestrationDispatcher(dispatchDetachedPipelinePromptStable),
+    [dispatchDetachedPipelinePromptStable],
+  );
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -3782,6 +3795,17 @@ export default function ChatView(props: ChatViewProps) {
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
             />
+            {activeThreadRef ? (
+              <ThreadPlanSheetButton
+                taskList={findLatestTaskList(serverProjection)}
+                proposedPlans={(serverProjection?.plans ?? []).filter(
+                  (plan): plan is Extract<typeof plan, { readonly kind: "proposed_plan" }> =>
+                    plan.kind === "proposed_plan" && plan.status !== "superseded",
+                )}
+                cwd={activeWorkspaceRoot ?? undefined}
+                threadRef={activeThreadRef}
+              />
+            ) : null}
           </header>
         )}
 

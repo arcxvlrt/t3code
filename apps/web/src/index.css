@@ -2752,3 +2752,31 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Apple Design responsive & accessibility polish (iPhone 17 Pro + S9 FE+ 1920x1200) */
+button,
+[role="button"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (min-width: 1440px) {
+  :root:not([data-chat-width="wide"]):not([data-chat-width="full"]) {
+    --chat-content-max-width: 56rem;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  [data-slot="sheet-popup"],
+  .dropdown-glass {
+    backdrop-filter: none !important;
+    background-color: var(--popover) !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  [data-slot="sheet-popup"],
+  .dropdown-glass {
+    border-color: var(--border) !important;
+  }
+}

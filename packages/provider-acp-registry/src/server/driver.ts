@@ -31,6 +31,7 @@ import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { makeCopilotUsageProbe } from "./copilotUsageLimits.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
@@ -985,6 +986,13 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       };
     });
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
+    const isCopilotInstance =
+      (effectiveConfig.source !== "local" && effectiveConfig.agentId === "github-copilot-cli") ||
+      (effectiveConfig.source === "local" &&
+        /^copilot(\.exe|\.cmd)?$/i.test(effectiveConfig.commandPath.split(/[\\/]/).pop() ?? ""));
+    const copilotUsage = isCopilotInstance
+      ? makeCopilotUsageProbe({ spawner, environment: processEnvironment })
+      : undefined;
     const snapshot = yield* makeManagedServerProvider<
       ProviderSnapshotSettings<AcpRegistrySettings>
     >({
@@ -995,6 +1003,29 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      ...(copilotUsage
+        ? {
+            checkUsageLimits: copilotUsage.probe.pipe(
+              Effect.map((result) =>
+                result === undefined
+                  ? undefined
+                  : {
+                      usageLimits: result.usageLimits,
+                      ...(result.login
+                        ? {
+                            auth: {
+                              label: result.plan
+                                ? `${result.login} (${result.plan})`
+                                : result.login,
+                            },
+                          }
+                        : {}),
+                    },
+              ),
+            ),
+            invalidateUsageCache: copilotUsage.clear,
+          }
+        : {}),
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,

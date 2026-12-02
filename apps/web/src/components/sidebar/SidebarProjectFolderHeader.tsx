@@ -89,14 +89,14 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             contextMenuSourceOf(event),
           );
         }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-xl bg-accent/35 px-(--sidebar-row-content-inset) text-left backdrop-blur-sm outline-none transition-all duration-150 ease-out hover:bg-sidebar-row-hover active:scale-[0.985] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <ProjectFavicon
           project={group}
           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
           className="size-4 shrink-0"
         />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-sidebar-foreground/90">
           {group.displayName}
         </span>
         {dot ? (
@@ -113,7 +113,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           )}
         >
           {hasCount ? (
-            <span className="text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible">
+            <span className="rounded-full bg-muted/75 px-1.5 py-0.5 text-2xs/none font-medium tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible">
               {hiddenThreads.length}
             </span>
           ) : null}
@@ -121,7 +121,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         <ChevronDownIcon
           aria-hidden
           className={cn(
-            "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
+            "size-3 shrink-0 text-sidebar-muted-foreground transition-transform duration-200 ease-out",
             collapsed && "-rotate-90",
           )}
         />

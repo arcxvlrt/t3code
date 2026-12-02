@@ -84,6 +84,7 @@ import {
   AntigravityProbeIncompatibility,
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
+import { makeAntigravityCliUsageProbe } from "../antigravityCliUsageLimits.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -745,6 +746,12 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    const usageProbe = yield* makeAntigravityCliUsageProbe({
+      prepareSpawn: (cwd) => prepareSpawn(cwd, processEnvironment),
+    }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+    );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
@@ -774,6 +781,8 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
+      probeUsage: usageProbe.probe,
+      clearUsage: usageProbe.clear,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>

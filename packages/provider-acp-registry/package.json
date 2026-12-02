@@ -26,6 +26,10 @@
     "./server/AcpRegistryRuntimeCoordinator": {
       "types": "./src/server/AcpRegistryRuntimeCoordinator.ts",
       "import": "./src/server/AcpRegistryRuntimeCoordinator.ts"
+    },
+    "./server/copilotUsageLimits": {
+      "types": "./src/server/copilotUsageLimits.ts",
+      "import": "./src/server/copilotUsageLimits.ts"
     }
   },
   "scripts": {

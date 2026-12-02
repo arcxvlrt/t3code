@@ -79,6 +79,10 @@
       "types": "./src/git.ts",
       "import": "./src/git.ts"
     },
+    "./customOrchestration": {
+      "types": "./src/customOrchestration.ts",
+      "import": "./src/customOrchestration.ts"
+    },
     "./sourceControl": {
       "types": "./src/sourceControl.ts",
       "import": "./src/sourceControl.ts"

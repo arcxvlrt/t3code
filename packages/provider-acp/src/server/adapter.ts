@@ -814,6 +814,11 @@ export interface AcpAdapterV2Flavor {
    * True when this session's native system prompt carries T3's PR-linking instructions, so
    * turns omit them. Must use the same negotiated check that sent them on session setup.
    */
+  /**
+   * Mark non-empty assistant commentary closed right before a tool call as `final_answer`,
+   * so pre-tool and pre-schedule replies stay visible outside `Worked for` turn folds.
+   */
+  readonly preservePreToolAssistantReplies?: boolean;
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
@@ -4146,13 +4151,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const kind of ["assistant", "reasoning"] as const) {
             const segment = textStreamFor(context, kind).current;
             if (
-              segment?.sourceMessageId == null &&
+              (segment?.sourceMessageId == null ||
+                (kind === "assistant" && flavor.preservePreToolAssistantReplies === true)) &&
               !acpUnnamedTextEndsInsideCode(segment?.text ?? "")
             ) {
               yield* closeTextStream(context, kind);
             }
           }
           yield* closeTextStream(context, "user");
+          if (flavor.preservePreToolAssistantReplies === true) {
+            for (const segment of context.closingAssistantSegments) {
+              if (segment.finalAnswer === true || segment.text.trim() === "") continue;
+              segment.finalAnswer = true;
+              yield* textEmissionPermit.withPermit(
+                writeTextSegment(context, "assistant", segment, true),
+              );
+            }
+          }
           context.closingAssistantSegments.length = 0;
         });
 

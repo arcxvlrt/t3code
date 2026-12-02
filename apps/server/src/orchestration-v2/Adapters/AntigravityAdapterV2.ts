@@ -66,6 +66,10 @@ import {
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
+const ANTIGRAVITY_MID_TURN_PROGRESS_INSTRUCTIONS = `<mid_turn_progress>
+Before running tool calls, background commands, or scheduled waits, briefly share a concise 1-sentence update with the user in their language (e.g., Korean if the user writes in Korean) explaining what you are checking or doing next. Keep your thinking transparent and communicative between steps instead of running long sequences silently.
+</mid_turn_progress>`;
+
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
   sessions: {
@@ -167,7 +171,7 @@ export function makeAntigravityAcpAdapterFlavor(
           options.makeRuntime({
             ...input,
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${ANTIGRAVITY_MID_TURN_PROGRESS_INSTRUCTIONS}`,
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
@@ -239,6 +243,7 @@ export function makeAntigravityAcpAdapterFlavor(
     mcpOverHttp: true,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
+    preservePreToolAssistantReplies: true,
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>

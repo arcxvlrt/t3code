@@ -24,9 +24,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClientError from "effect/http/HttpClientError";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import { makeCopilotUsageProbe } from "@t3tools/provider-acp-registry/server/copilotUsageLimits";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
@@ -134,6 +136,11 @@ export const make = Effect.gen(function* () {
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const spawnerOption = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+  const copilotProbe =
+    spawnerOption._tag === "Some"
+      ? makeCopilotUsageProbe({ spawner: spawnerOption.value, environment: process.env })
+      : undefined;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
@@ -233,7 +240,36 @@ export const make = Effect.gen(function* () {
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    const copilotResult = copilotProbe ? yield* copilotProbe.probe : undefined;
+    const allSnapshots: ReadonlyArray<UsageLimitSourceSnapshot> =
+      copilotResult !== undefined
+        ? [
+            ...snapshots,
+            {
+              id: "github-copilot-local" as UsageLimitSourceId,
+              kind: "http",
+              label: "GitHub Copilot",
+              checkedAt: copilotResult.usageLimits.checkedAt,
+              accounts: [],
+              quotaAccounts: [
+                {
+                  id: "github-copilot-local",
+                  label: copilotResult.login
+                    ? `${copilotResult.login}${copilotResult.plan ? ` (${copilotResult.plan})` : ""}`
+                    : "GitHub Copilot",
+                  windows: copilotResult.usageLimits.windows.map((window) => ({
+                    id: window.id,
+                    kind: window.kind,
+                    label: window.label,
+                    usedPercent: window.usedPercent,
+                    ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+                  })),
+                },
+              ],
+            },
+          ]
+        : snapshots;
+    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), allSnapshots));
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.

@@ -1274,15 +1274,14 @@ function deriveThreadFeedRunFolds(
   const failedRunIds = new Set(feedFailedRunIds);
   const promptIndexByRunId = new Map<RunId, number>();
   for (const [index, entry] of feed.entries()) {
-    if (
-      entry.type !== "message" ||
-      entry.message.role !== "user" ||
-      entry.message.inputIntent === "steer" ||
-      entry.message.inputIntent === "promoted_queued_to_steer"
-    ) {
+    if (!startsResponse(entry)) {
       continue;
     }
-    const runId = entry.message.runId;
+    const runId =
+      entry.type === "message"
+        ? entry.message.runId
+        : (entry.activities.find((activity) => activity.workEntry.runId != null)?.workEntry.runId ??
+          null);
     if (runId != null && !promptIndexByRunId.has(runId)) promptIndexByRunId.set(runId, index);
   }
   const groupsByRunId = new Map<
@@ -1298,6 +1297,20 @@ function deriveThreadFeedRunFolds(
   let responseKey: RunId | null = null;
   let pendingUserBoundary: string | null = null;
   for (const [index, entry] of feed.entries()) {
+    if (startsResponse(entry)) {
+      pendingUserBoundary =
+        entry.type === "message"
+          ? entry.message.createdAt
+          : (entry.activities[0]?.workEntry.createdAt ?? null);
+      const boundaryRunId =
+        entry.type === "message"
+          ? entry.message.runId
+          : (entry.activities.find((activity) => activity.workEntry.runId != null)?.workEntry
+              .runId ?? null);
+      runlessKey = boundaryRunId == null ? RunId.make(`runless:${entry.id}`) : null;
+      responseKey = boundaryRunId ?? runlessKey;
+      continue;
+    }
     if (entry.type === "message" && entry.message.role === "user") {
       const steerGroup =
         isSteerMessage(entry.message) && entry.message.runId != null
@@ -1310,9 +1323,6 @@ function deriveThreadFeedRunFolds(
         }
         steerGroup.steerSegments.push({ startIndex: steerGroup.entries.length, steer: entry });
       }
-      pendingUserBoundary = entry.message.createdAt;
-      runlessKey = entry.message.runId == null ? RunId.make(`runless:${entry.id}`) : null;
-      responseKey = entry.message.runId ?? runlessKey;
       continue;
     }
     const ownRunId = feedEntryFoldRunId(entry, runlessKey);
@@ -2656,7 +2666,7 @@ export function buildThreadFeed(
     const row = visibleTurnItems[index]!;
     const item = row.item;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
-    if (item.type === "todo_list" || item.type === "checkpoint") continue;
+    if (item.type === "checkpoint") continue;
     if (turnItemIsWithdrawnReply(item)) continue;
     if (
       item.type === "user_message" &&

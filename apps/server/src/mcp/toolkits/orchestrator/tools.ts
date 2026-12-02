@@ -38,6 +38,7 @@ import {
   OrchestratorMcpThreadWaitResult,
   ThreadMetadataMcpUpdateInput,
   ThreadMetadataMcpUpdateResult,
+  ProviderInstanceId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -381,6 +382,84 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const CustomPipelineRoleSchema = Schema.Literals([
+  "planner",
+  "implementer",
+  "reviewer",
+  "researcher",
+  "verifier",
+  "custom",
+]);
+
+const CustomPipelineStageSchema = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  role: CustomPipelineRoleSchema,
+  providerInstanceId: Schema.optional(ProviderInstanceId),
+  model: Schema.optional(TrimmedNonEmptyString),
+  instructions: Schema.String,
+  isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
+  parallelGroup: Schema.optional(TrimmedNonEmptyString),
+});
+
+const ListPipelinePresetsTool = Tool.make("t3_list_pipeline_presets", {
+  description:
+    "List built-in multi-agent role pipeline presets (e.g., Plan -> Implement -> Review) and available providers/models.",
+  parameters: Schema.Struct({}),
+  success: Schema.Struct({
+    presets: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        description: Schema.String,
+        stages: Schema.Array(CustomPipelineStageSchema),
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "List custom orchestration pipeline presets")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const RunPipelineStageResultSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  role: CustomPipelineRoleSchema,
+  taskId: Schema.optional(Schema.String),
+  childThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  link: Schema.optional(Schema.String),
+  status: Schema.String,
+  summary: Schema.String,
+});
+
+const RunPipelineTool = Tool.make("t3_run_pipeline", {
+  description:
+    "Execute a custom multi-agent role pipeline across stages (sequential or grouped parallelGroup). Each completed stage's summary passes forward to subsequent stages.",
+  parameters: Schema.Struct({
+    goal: TrimmedNonEmptyString,
+    stages: Schema.Array(CustomPipelineStageSchema),
+    clientRequestId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    goal: Schema.String,
+    status: Schema.Literals(["completed", "running", "partial"]),
+    stages: Schema.Array(RunPipelineStageResultSchema),
+    remainingStageIds: Schema.Array(Schema.String),
+    message: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Run custom multi-agent pipeline")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
@@ -403,4 +482,6 @@ export const OrchestratorToolkit = Toolkit.make(
   EnvironmentLinkTool,
   EnvironmentUnlinkTool,
   ThreadHandoffTool,
+  ListPipelinePresetsTool,
+  RunPipelineTool,
 );

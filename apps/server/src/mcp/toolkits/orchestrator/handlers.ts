@@ -1,5 +1,17 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  ProviderInstanceId,
+  type OrchestratorMcpTaskRole,
+} from "@t3tools/contracts";
+import {
+  BUILT_IN_PIPELINE_PRESETS,
+  buildPipelineStageTaskPrompt,
+  type CompletedPipelineStageContext,
+  type CustomPipelineRole,
+  type CustomPipelineStage,
+} from "@t3tools/shared/customOrchestration";
 import { OrchestratorToolkit } from "./tools.ts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -12,6 +24,39 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+
+function mapPipelineRoleToTaskRole(role: CustomPipelineRole): OrchestratorMcpTaskRole {
+  switch (role) {
+    case "planner":
+      return "design";
+    case "implementer":
+      return "implementation";
+    case "reviewer":
+      return "review";
+    case "researcher":
+      return "research";
+    case "verifier":
+      return "test";
+    case "custom":
+      return "general";
+  }
+}
+
+function groupPipelineStages(
+  stages: ReadonlyArray<CustomPipelineStage>,
+): ReadonlyArray<ReadonlyArray<{ readonly stage: CustomPipelineStage; readonly index: number }>> {
+  const batches: Array<Array<{ readonly stage: CustomPipelineStage; readonly index: number }>> = [];
+  for (const [index, stage] of stages.entries()) {
+    const group = stage.parallelGroup?.trim();
+    const lastBatch = batches.at(-1);
+    if (group && lastBatch && lastBatch[0]?.stage.parallelGroup?.trim() === group) {
+      lastBatch.push({ stage, index });
+    } else {
+      batches.push([{ stage, index }]);
+    }
+  }
+  return batches;
+}
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -277,6 +322,150 @@ const handlers = {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.interruptThread(scope, input);
       }),
+  ),
+  t3_list_pipeline_presets: McpToolAccess.reads(() =>
+    Effect.succeed({
+      presets: BUILT_IN_PIPELINE_PRESETS.map((preset) => ({
+        id: preset.id,
+        name: preset.name,
+        description: preset.description,
+        stages: preset.stages.map((stage) => ({
+          id: stage.id,
+          name: stage.name,
+          role: stage.role,
+          instructions: stage.instructions,
+          ...(stage.isolation !== undefined ? { isolation: stage.isolation } : {}),
+          ...(stage.parallelGroup !== undefined ? { parallelGroup: stage.parallelGroup } : {}),
+        })),
+      })),
+    }),
+  ),
+  t3_run_pipeline: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      if (input.stages.length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Pipeline requires at least one stage.",
+        });
+      }
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* service.capabilities(scope, {});
+
+      const batches = groupPipelineStages(input.stages);
+      const completedContexts: CompletedPipelineStageContext[] = [];
+      const stageResults: Array<{
+        readonly id: string;
+        readonly name: string;
+        readonly role: CustomPipelineRole;
+        readonly taskId?: string;
+        readonly childThreadId?: string | null;
+        readonly link?: string;
+        readonly status: string;
+        readonly summary: string;
+      }> = [];
+      const remainingStageIds: string[] = [];
+      const nowMillis = yield* Clock.currentTimeMillis;
+      const baseReq = input.clientRequestId?.trim() || `pipeline-${nowMillis}`;
+      let haltedByRunning = false;
+
+      for (const batch of batches) {
+        if (haltedByRunning) {
+          for (const entry of batch) {
+            remainingStageIds.push(entry.stage.id);
+          }
+          continue;
+        }
+        const priorSnapshot = [...completedContexts];
+        const batchResults = yield* Effect.forEach(
+          batch,
+          ({ stage, index }) =>
+            service
+              .delegateTask(scope, {
+                task: buildPipelineStageTaskPrompt({
+                  goal: input.goal,
+                  stage,
+                  stageIndex: index,
+                  totalStages: input.stages.length,
+                  priorStages: priorSnapshot,
+                }),
+                title: `${stage.name} (${stage.role})`.slice(0, 200),
+                role: mapPipelineRoleToTaskRole(stage.role),
+                mode: "wait",
+                timeoutMs: 45_000,
+                isolation: stage.isolation ?? "shared",
+                clientRequestId: `${baseReq}:${stage.id}:${index}`.slice(0, 256),
+                ...(stage.providerInstanceId || stage.model
+                  ? {
+                      target: {
+                        ...(stage.providerInstanceId
+                          ? { providerInstanceId: ProviderInstanceId.make(stage.providerInstanceId) }
+                          : {}),
+                        ...(stage.model ? { model: stage.model } : {}),
+                      },
+                    }
+                  : {}),
+              })
+              .pipe(
+                Effect.map((result) => ({
+                  id: stage.id,
+                  name: stage.name,
+                  role: stage.role,
+                  taskId: String(result.taskId),
+                  childThreadId: result.childThreadId === null ? null : String(result.childThreadId),
+                  ...(result.link ? { link: result.link } : {}),
+                  status: result.workState === "result_available" ? result.status : "running",
+                  summary: result.summary ?? result.latestTerminalSummary ?? "",
+                  stillRunning: result.workState !== "result_available",
+                })),
+              ),
+          { concurrency: "unbounded" },
+        );
+
+        for (const item of batchResults) {
+          stageResults.push({
+            id: item.id,
+            name: item.name,
+            role: item.role,
+            taskId: item.taskId,
+            childThreadId: item.childThreadId,
+            ...(item.link ? { link: item.link } : {}),
+            status: item.status,
+            summary: item.summary,
+          });
+          if (item.stillRunning) {
+            haltedByRunning = true;
+          } else {
+            completedContexts.push({
+              name: item.name,
+              role: item.role,
+              status: item.status,
+              summary: item.summary,
+            });
+          }
+        }
+      }
+
+      const allCompleted =
+        !haltedByRunning &&
+        remainingStageIds.length === 0 &&
+        stageResults.every((stage) => stage.status === "completed");
+      return {
+        goal: input.goal,
+        status: haltedByRunning
+          ? ("running" as const)
+          : allCompleted
+            ? ("completed" as const)
+            : ("partial" as const),
+        stages: stageResults,
+        remainingStageIds,
+        message: haltedByRunning
+          ? "Active pipeline stage(s) are still running. End your turn and wait for completion wakeup, then continue remaining stages."
+          : allCompleted
+            ? "All pipeline stages completed."
+            : "Pipeline finished with some non-completed stages.",
+      };
+    }),
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 

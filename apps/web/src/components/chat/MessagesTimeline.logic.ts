@@ -606,6 +606,7 @@ type MessagesTimelineRowContent =
       toolSurface?: WorkLogEntry["toolSurface"];
       toolIcon?: WorkLogEntry["toolIcon"];
       hasFailure: boolean;
+      thoughtPreview?: string;
     }
   | {
       /** Images the agent opened in the tool group above, kept visible while the group is collapsed. */
@@ -2210,6 +2211,9 @@ export function deriveMessagesTimelineRows(
             primarySourceIcon ??
             visibleGroupedEntries.findLast((entry) => entry.toolIcon !== undefined)?.toolIcon;
           const latestToolEntry = visibleGroupedEntries.findLast(workLogEntryIsToolLike);
+          const latestReasoningEntry = visibleGroupedEntries.findLast(
+            (entry) => entry.itemType === "reasoning" && (entry.detail?.trim() ?? "") !== "",
+          );
           const singleEntry =
             visibleGroupedEntries.length === 1 ? (visibleGroupedEntries[0] ?? null) : null;
           nextRows.push({
@@ -2231,6 +2235,9 @@ export function deriveMessagesTimelineRows(
             hasFailure:
               latestToolEntry !== undefined &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),
+            ...(latestReasoningEntry?.detail?.trim()
+              ? { thoughtPreview: latestReasoningEntry.detail.trim() }
+              : {}),
           });
           if (expanded) {
             nextRows.push(

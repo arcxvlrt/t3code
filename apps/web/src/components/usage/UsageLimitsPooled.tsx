@@ -727,26 +727,40 @@ export function UsageLimitsPooled({
         }
       </Popover>
       {quotaSources.map((source) => (
-        <section key={source.key} className="space-y-3 rounded-xl border p-4">
-          <h2 className="text-sm font-medium">{source.label}</h2>
+        <section
+          key={source.key}
+          className="space-y-3 rounded-2xl border border-border/55 bg-card/75 p-4 shadow-xs backdrop-blur-md"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold tracking-tight">{source.label}</h2>
+          </div>
           {source.quotaAccounts?.map((account) => (
-            <div key={account.id} className="space-y-1">
-              <h3 className="text-sm font-medium">{account.label}</h3>
-              {account.windows.map((window) => {
-                const reset = formatResetsIn(window, now, m);
-                return (
-                  <div
-                    key={window.id}
-                    className="flex justify-between gap-3 text-sm text-muted-foreground"
-                  >
-                    <span>{window.label}</span>
-                    <span>
-                      {gt`${{ remaining: remainingPercent(window) }}% left`}
-                      {reset ? ` · ${reset}` : ""}
-                    </span>
-                  </div>
-                );
-              })}
+            <div key={account.id} className="space-y-2.5">
+              <h3 className="text-xs font-medium text-muted-foreground">{account.label}</h3>
+              <div className="space-y-2.5">
+                {account.windows.map((window) => {
+                  const reset = formatResetsIn(window, now, m);
+                  const left = remainingPercent(window);
+                  return (
+                    <div key={window.id} className="space-y-1.5">
+                      <div className="flex items-baseline justify-between gap-3 text-xs">
+                        <span className="font-medium text-foreground/90">{window.label}</span>
+                        <span className="tabular-nums text-muted-foreground">
+                          <span className="font-semibold text-foreground">{left}%</span>{" "}
+                          {gt`left`}
+                          {reset ? ` · ${reset}` : ""}
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-muted/60">
+                        <div
+                          className="h-full rounded-full bg-primary/85 transition-[width] duration-300 ease-out"
+                          style={{ width: `${Math.max(0, Math.min(100, left))}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ))}
         </section>
