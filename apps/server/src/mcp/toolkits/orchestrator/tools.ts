@@ -405,7 +405,6 @@ const CustomPipelineStageSchema = Schema.Struct({
 const ListPipelinePresetsTool = Tool.make("t3_list_pipeline_presets", {
   description:
     "List built-in multi-agent role pipeline presets (e.g., Plan -> Implement -> Review) and available providers/models.",
-  parameters: Schema.Struct({}),
   success: Schema.Struct({
     presets: Schema.Array(
       Schema.Struct({
