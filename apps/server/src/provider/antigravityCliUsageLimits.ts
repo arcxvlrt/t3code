@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -112,6 +113,7 @@ export function parseAntigravityCliUsageJson(
   if (windows.length === 0) return undefined;
   return {
     checkedAt,
+    credentialFingerprint: "antigravity-local",
     windows,
   };
 }
@@ -135,6 +137,7 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const cacheRef = yield* Ref.make<CachedProbe | null>(null);
+  const probeSemaphore = yield* Semaphore.make(1);
 
   const clear = Ref.set(cacheRef, null);
 
@@ -168,34 +171,114 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
     return parseAntigravityCliUsageJson(stdout, checkedAt);
   }).pipe(Effect.scoped);
 
-  const probe: Effect.Effect<ServerProviderUsageLimits | undefined> = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    const cached = yield* Ref.get(cacheRef);
-    if (cached !== null && cached.expiresAt > now) {
-      return cached.limits;
-    }
-    const resultOption = yield* runProbe.pipe(
-      Effect.timeoutOption(USAGE_COMMAND_TIMEOUT_MS),
-      Effect.orElseSucceed((): Option.Option<ServerProviderUsageLimits | undefined> => Option.none()),
-    );
-    const limits = Option.isSome(resultOption) ? resultOption.value : undefined;
-    if (limits !== undefined) {
-      yield* Ref.set(cacheRef, {
-        limits,
-        expiresAt: now + USAGE_CACHE_TTL_MS,
-      });
-      return limits;
-    }
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    return {
-      checkedAt,
-      windows: [],
-      unavailable: {
-        reason: "probeFailed",
-        message: "Could not read Antigravity usage from agy CLI.",
-      },
-    } satisfies ServerProviderUsageLimits;
-  });
+  const probe: Effect.Effect<ServerProviderUsageLimits | undefined> = probeSemaphore.withPermits(1)(
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const cached = yield* Ref.get(cacheRef);
+      if (cached !== null && cached.expiresAt > now) {
+        return cached.limits;
+      }
+      const resultOption = yield* runProbe.pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Antigravity CLI /usage probe failed", {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        ),
+        Effect.timeoutOption(USAGE_COMMAND_TIMEOUT_MS),
+        Effect.orElseSucceed((): Option.Option<ServerProviderUsageLimits | undefined> => Option.none()),
+      );
+      const limits = Option.isSome(resultOption) ? resultOption.value : undefined;
+      if (limits !== undefined) {
+        yield* Ref.set(cacheRef, {
+          limits,
+          expiresAt: now + USAGE_CACHE_TTL_MS,
+        });
+        return limits;
+      }
+      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      return {
+        checkedAt,
+        windows: [],
+        unavailable: {
+          reason: "probeFailed",
+          message: "Could not read Antigravity usage from agy CLI.",
+        },
+      } satisfies ServerProviderUsageLimits;
+    }),
+  );
 
   return { probe, clear };
 });
+
+/**
+ * Standalone Antigravity CLI `/usage` probe for background `UsageLimitSources` polling so
+ * Antigravity quotas appear automatically at startup alongside Claude and Copilot.
+ */
+export function makeStandaloneAntigravityCliUsageProbe(options: {
+  readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  let cached: CachedProbe | null = null;
+  const lock = Semaphore.makeUnsafe(1);
+
+  const probe = Effect.fn("makeStandaloneAntigravityCliUsageProbe.probe")(function* (
+    binaryPath?: string,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    if (cached !== null && cached.expiresAt > now) {
+      return cached.limits;
+    }
+    const command = binaryPath?.trim() || "agy";
+    const runProbe = Effect.gen(function* () {
+      const child = yield* options.spawner.spawn(
+        ChildProcess.make(
+          command,
+          ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
+          {
+            env: options.environment,
+            extendEnv: false,
+            shell: false,
+          },
+        ),
+      );
+      const [stdout, exitCode] = yield* Effect.all(
+        [
+          child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          child.exitCode,
+          Stream.runDrain(child.stderr).pipe(Effect.ignore),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (exitCode !== 0) {
+        return undefined;
+      }
+      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      return parseAntigravityCliUsageJson(stdout, checkedAt);
+    }).pipe(
+      Effect.scoped,
+      Effect.timeoutOption(USAGE_COMMAND_TIMEOUT_MS),
+      Effect.map((option) => (Option.isSome(option) ? option.value : undefined)),
+      Effect.orElseSucceed(() => undefined),
+    );
+
+    const limits = yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const currentNow = yield* Clock.currentTimeMillis;
+        if (cached !== null && cached.expiresAt > currentNow) {
+          return cached.limits;
+        }
+        const probed = yield* runProbe;
+        if (probed !== undefined) {
+          cached = {
+            limits: probed,
+            expiresAt: currentNow + USAGE_CACHE_TTL_MS,
+          };
+        }
+        return probed;
+      }),
+    );
+    return limits;
+  });
+
+  return { probe };
+}

@@ -1,10 +1,10 @@
 import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   HttpQuotaResponse,
+  ProviderDriverKind,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
-  type ProviderDriverKind,
   type ServerSettings,
   UsageLimitSourceConfig,
   settingsSecretLiteral,
@@ -34,6 +34,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
+import { makeStandaloneAntigravityCliUsageProbe } from "../provider/antigravityCliUsageLimits.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
 
@@ -141,6 +142,13 @@ export const make = Effect.gen(function* () {
     spawnerOption._tag === "Some"
       ? makeCopilotUsageProbe({ spawner: spawnerOption.value, environment: process.env })
       : undefined;
+  const antigravityProbe =
+    spawnerOption._tag === "Some"
+      ? makeStandaloneAntigravityCliUsageProbe({
+          spawner: spawnerOption.value,
+          environment: process.env,
+        })
+      : undefined;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
@@ -240,35 +248,65 @@ export const make = Effect.gen(function* () {
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
-    const copilotResult = copilotProbe ? yield* copilotProbe.probe : undefined;
-    const allSnapshots: ReadonlyArray<UsageLimitSourceSnapshot> =
-      copilotResult !== undefined
-        ? [
-            ...snapshots,
-            {
-              id: "github-copilot-local" as UsageLimitSourceId,
-              kind: "http",
-              label: "GitHub Copilot",
-              checkedAt: copilotResult.usageLimits.checkedAt,
-              accounts: [],
-              quotaAccounts: [
-                {
-                  id: "github-copilot-local",
-                  label: copilotResult.login
-                    ? `${copilotResult.login}${copilotResult.plan ? ` (${copilotResult.plan})` : ""}`
-                    : "GitHub Copilot",
-                  windows: copilotResult.usageLimits.windows.map((window) => ({
-                    id: window.id,
-                    kind: window.kind,
-                    label: window.label,
-                    usedPercent: window.usedPercent,
-                    ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
-                  })),
-                },
-              ],
-            },
-          ]
-        : snapshots;
+    const antigravityInstance = Object.values(settings?.providerInstances ?? {}).find(
+      (instance) => instance.driver === "antigravity" && instance.enabled,
+    );
+    const [copilotResult, antigravityResult] = yield* Effect.all(
+      [
+        copilotProbe ? copilotProbe.probe : Effect.undefined,
+        antigravityProbe && antigravityInstance
+          ? antigravityProbe.probe(
+              "binaryPath" in antigravityInstance &&
+                typeof antigravityInstance.binaryPath === "string"
+                ? antigravityInstance.binaryPath
+                : undefined,
+            )
+          : Effect.undefined,
+      ],
+      { concurrency: "unbounded" },
+    );
+    const extraSnapshots: UsageLimitSourceSnapshot[] = [];
+    if (copilotResult !== undefined) {
+      extraSnapshots.push({
+        id: "github-copilot-local" as UsageLimitSourceId,
+        kind: "http",
+        label: "GitHub Copilot",
+        checkedAt: copilotResult.usageLimits.checkedAt,
+        accounts: [],
+        quotaAccounts: [
+          {
+            id: "github-copilot-local",
+            label: copilotResult.login
+              ? `${copilotResult.login}${copilotResult.plan ? ` (${copilotResult.plan})` : ""}`
+              : "GitHub Copilot",
+            windows: copilotResult.usageLimits.windows.map((window) => ({
+              id: window.id,
+              kind: window.kind,
+              label: window.label,
+              usedPercent: window.usedPercent,
+              ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+            })),
+          },
+        ],
+      });
+    }
+    if (antigravityResult !== undefined && !antigravityResult.unavailable) {
+      extraSnapshots.push({
+        id: "antigravity-local" as UsageLimitSourceId,
+        kind: "http",
+        label: "Antigravity",
+        checkedAt: antigravityResult.checkedAt,
+        accounts: [
+          {
+            id: "antigravity-local",
+            driver: ProviderDriverKind.make("antigravity"),
+            models: [],
+            usageLimits: antigravityResult,
+          },
+        ],
+      });
+    }
+    const allSnapshots: ReadonlyArray<UsageLimitSourceSnapshot> = [...snapshots, ...extraSnapshots];
     yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), allSnapshots));
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
