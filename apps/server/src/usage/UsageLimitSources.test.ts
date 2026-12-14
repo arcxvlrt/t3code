@@ -1,7 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   ProviderDriverKind,
+  ProviderInstanceId,
   SecretProviderId,
   ServerConfigStreamEvent,
   UsageLimitSourceId,
@@ -9,16 +12,24 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../config.ts";
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
 
@@ -522,4 +533,154 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     yield* TestClock.adjust("5 seconds");
     expect(yield* Fiber.join(stalled)).toBeNull();
   }),
+);
+
+it.effect("polls all enabled antigravity instances with distinct credentialFingerprints", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const digest = yield* Digest.Digest;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-usage-multi-agy-" });
+    const stateDir = path.join(baseDir, "userdata");
+    const firstDirs = yield* resolveAntigravityInstanceDirectories(
+      stateDir,
+      ProviderInstanceId.make("antigravity"),
+    );
+    const secondDirs = yield* resolveAntigravityInstanceDirectories(
+      stateDir,
+      ProviderInstanceId.make("antigravity_2"),
+    );
+    yield* fs.makeDirectory(path.join(firstDirs.profile, "antigravity-acp"), { recursive: true });
+    yield* fs.makeDirectory(path.join(secondDirs.profile, "antigravity-acp"), {
+      recursive: true,
+    });
+    yield* fs.writeFileString(
+      path.join(firstDirs.profile, "antigravity-acp", "antigravity-oauth-token"),
+      "token-1",
+    );
+    yield* fs.writeFileString(
+      path.join(secondDirs.profile, "antigravity-acp", "antigravity-oauth-token"),
+      "token-2",
+    );
+    const firstReal = yield* fs.realPath(path.join(firstDirs.profile, "antigravity-acp"));
+    const secondReal = yield* fs.realPath(path.join(secondDirs.profile, "antigravity-acp"));
+
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        if (command._tag !== "StandardCommand") return yield* Effect.die("Unexpected command");
+        if (command.args[0] === "api") {
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(100),
+            stdout: Stream.empty,
+            stderr: Stream.empty,
+            all: Stream.empty,
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          });
+        }
+        const homeRaw = command.options.env?.["HOME"];
+        const home = typeof homeRaw === "string" ? homeRaw : "";
+        const target = yield* fs.realPath(path.join(home, ".gemini", "antigravity-cli"));
+        const remaining = target === firstReal ? 0.27 : target === secondReal ? 0.99 : 0.5;
+        const payload = JSON.stringify({
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [
+                    {
+                      id: "gemini-weekly",
+                      name: "Weekly Limit Remaining",
+                      window: "weekly",
+                      remaining_fraction: remaining,
+                      reset_time: "2026-12-16T03:21:51Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        });
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(101),
+          stdout: Stream.make(new TextEncoder().encode(payload)),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      }),
+    );
+
+    const sources = yield* UsageLimitSources.make.pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              usageAccess: "allowed",
+            },
+            [ProviderInstanceId.make("antigravity_2")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              displayName: "Antigravity",
+              enabled: true,
+              usageAccess: "allowed",
+            },
+          },
+        }),
+        ServerConfig.layerTest(baseDir, baseDir),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("Unexpected network request")),
+        ),
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(FileSystem.FileSystem, fs),
+        Layer.succeed(Path.Path, path),
+        Layer.succeed(Digest.Digest, digest),
+      ]),
+    );
+    yield* sources.refresh;
+    const snapshots = yield* sources.current;
+    const antigravity = snapshots.find((s) => s.id === "antigravity-local");
+    expect(antigravity?.accounts.map((a) => [a.id, a.usageLimits.credentialFingerprint])).toEqual([
+      ["antigravity", "antigravity:antigravity"],
+      ["antigravity_2", "antigravity:antigravity_2"],
+    ]);
+    expect(antigravity?.accounts.map((a) => a.usageLimits.windows[0]?.usedPercent)).toEqual([73, 1]);
+
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("local"),
+          {
+            entry: { target: { label: "Local" } },
+            serverConfig: { providers: [], usageLimitSources: snapshots },
+          },
+        ],
+      ]),
+    );
+    expect(accounts.map((a) => a.limits.windows[0]?.usedPercent)).toEqual([73, 1]);
+  }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
 );

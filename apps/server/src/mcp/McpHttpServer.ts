@@ -42,9 +42,11 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import {
   type AgentThread,
@@ -120,6 +122,12 @@ import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
+import * as WorkspaceHandlers from "./toolkits/workspace/handlers.ts";
+import {
+  ReadImageTool,
+  WorkspaceImageToolkit,
+  WorkspaceStandardToolkit,
+} from "./toolkits/workspace/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -857,7 +865,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
 
 interface ImageToolResult {
   readonly screenshot: {
-    readonly mimeType: "image/png";
+    readonly mimeType: string;
     readonly data: string;
     readonly width: number;
     readonly height: number;
@@ -1021,6 +1029,37 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 const isDeviceToolError = Schema.is(DeviceToolError);
+
+const registerWorkspaceReadImage = Effect.fn("McpHttpServer.registerWorkspaceReadImage")(
+  function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const projects = yield* ProjectService.ProjectService;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    const built = yield* decodeAsAdvertised(WorkspaceImageToolkit);
+    yield* registerImageTool(
+      ReadImageTool,
+      (payload) =>
+        built
+          .handle("read_image", payload)
+          .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+      (effect) =>
+        effect.pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(ProjectService.ProjectService, projects),
+          Effect.provideService(GitVcsDriver.GitVcsDriver, git),
+          Effect.provideService(ServerConfig.ServerConfig, serverConfig),
+        ),
+      "read_image",
+      (error) =>
+        isOrchestratorMcpFailure(error) || AiError.isAiError(error)
+          ? error.message
+          : "Reading image failed.",
+    );
+  },
+);
 
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
@@ -1606,6 +1645,11 @@ export const layerDeviceToolkit = Layer.mergeAll(
   layerDeviceScreenshotRegistration,
 );
 
+export const layerWorkspaceToolkit = Layer.mergeAll(
+  toolkitRegistration(WorkspaceStandardToolkit, WorkspaceHandlers.layerStandard),
+  imageToolRegistration(registerWorkspaceReadImage(), WorkspaceHandlers.layerImage),
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1653,6 +1697,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerWorkspaceToolkit,
 );
 
 const enabledWhenFallbackClient = {

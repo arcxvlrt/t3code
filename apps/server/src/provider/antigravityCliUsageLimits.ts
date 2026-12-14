@@ -1,15 +1,20 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+import * as NodeFSP from "node:fs/promises";
+
 import type {
   ProviderSetupError,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as EffectAcpErrors from "effect-acp/errors";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -67,6 +72,7 @@ function antigravityWindowLabel(bucketId: string, groupName: string, bucketName:
 export function parseAntigravityCliUsageJson(
   stdout: string,
   checkedAt: string,
+  credentialFingerprint = "antigravity-local",
 ): ServerProviderUsageLimits | undefined {
   let parsed: unknown;
   try {
@@ -113,7 +119,7 @@ export function parseAntigravityCliUsageJson(
   if (windows.length === 0) return undefined;
   return {
     checkedAt,
-    credentialFingerprint: "antigravity-local",
+    credentialFingerprint,
     windows,
   };
 }
@@ -123,38 +129,74 @@ interface CachedProbe {
   readonly expiresAt: number;
 }
 
-export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsageProbe")(function* (
-  options: {
-    readonly prepareSpawn: (
-      cwd: string,
-    ) => Effect.Effect<
-      { readonly spawn: AcpSessionRuntime.AcpSpawnInput },
-      EffectAcpErrors.AcpError | ProviderSetupError,
-      Scope.Scope
-    >;
-  },
-) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const cacheRef = yield* Ref.make<CachedProbe | null>(null);
-  const probeSemaphore = yield* Semaphore.make(1);
+const ANTIGRAVITY_USAGE_ARGS = [
+  "-p",
+  "/usage",
+  "--output-format",
+  "json",
+  "--print-timeout",
+  "20s",
+] as const;
 
-  const clear = Ref.set(cacheRef, null);
+export function antigravityUsageCredentialFingerprint(instanceId?: string): string {
+  const trimmed = instanceId?.trim();
+  return trimmed ? `antigravity:${trimmed}` : "antigravity-local";
+}
 
-  const runProbe = Effect.gen(function* () {
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
-    const { spawn } = yield* options.prepareSpawn(cwd);
-    const child = yield* spawner.spawn(
-      ChildProcess.make(
-        spawn.command,
-        ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
-        {
-          cwd,
-          ...(spawn.env !== undefined ? { env: spawn.env } : {}),
-          extendEnv: false,
-          shell: false,
-        },
-      ),
+const runIsolatedAntigravityUsageProbe = Effect.fn("antigravityCliUsageLimits.runIsolatedProbe")(
+  function* (options: {
+    readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+    readonly fileSystem?: FileSystem.FileSystem | undefined;
+    readonly path?: Path.Path | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly command: string;
+    readonly cwd?: string | undefined;
+    readonly env?: NodeJS.ProcessEnv | undefined;
+    readonly profileDirectory?: string | undefined;
+    readonly credentialFingerprint: string;
+  }) {
+    let spawnCwd = options.cwd;
+    let spawnEnv = options.env;
+
+    if (options.profileDirectory && options.fileSystem && options.path) {
+      const acpDirectory = options.path.join(options.profileDirectory, "antigravity-acp");
+      const tokenPath = options.path.join(acpDirectory, "antigravity-oauth-token");
+      const hasToken = yield* options.fileSystem
+        .exists(tokenPath)
+        .pipe(Effect.orElseSucceed(() => false));
+      if (!hasToken) {
+        return undefined;
+      }
+      const platform =
+        options.platform ?? Option.getOrUndefined(yield* Effect.serviceOption(HostProcess.Platform));
+      const isWin32 = platform === "win32";
+      // `agy -p /usage` ignores `GEMINI_HOME` and reads `$HOME/.gemini/antigravity-cli`,
+      // so isolate HOME per profile with a symlink to the instance's `antigravity-acp` dir.
+      const tempHome = yield* options.fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-agy-usage-",
+      });
+      const geminiDir = options.path.join(tempHome, ".gemini");
+      const linkPath = options.path.join(geminiDir, "antigravity-cli");
+      yield* options.fileSystem.makeDirectory(geminiDir, { recursive: true, mode: 0o700 });
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.symlink(acpDirectory, linkPath, isWin32 ? "junction" : "dir"),
+        catch: (cause) => cause,
+      });
+      spawnCwd ??= tempHome;
+      spawnEnv = {
+        ...options.env,
+        HOME: tempHome,
+        ...(isWin32 ? { USERPROFILE: tempHome } : {}),
+      };
+    }
+
+    const child = yield* options.spawner.spawn(
+      ChildProcess.make(options.command, [...ANTIGRAVITY_USAGE_ARGS], {
+        ...(spawnCwd !== undefined ? { cwd: spawnCwd } : {}),
+        ...(spawnEnv !== undefined ? { env: spawnEnv } : {}),
+        extendEnv: false,
+        shell: false,
+      }),
     );
     const [stdout, exitCode] = yield* Effect.all(
       [
@@ -168,7 +210,46 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
       return undefined;
     }
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    return parseAntigravityCliUsageJson(stdout, checkedAt);
+    return parseAntigravityCliUsageJson(stdout, checkedAt, options.credentialFingerprint);
+  },
+  Effect.scoped,
+);
+
+export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsageProbe")(function* (
+  options: {
+    readonly instanceId?: string;
+    readonly profileDirectory?: string;
+    readonly prepareSpawn: (
+      cwd: string,
+    ) => Effect.Effect<
+      { readonly spawn: AcpSessionRuntime.AcpSpawnInput },
+      EffectAcpErrors.AcpError | ProviderSetupError,
+      Scope.Scope
+    >;
+  },
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cacheRef = yield* Ref.make<CachedProbe | null>(null);
+  const probeSemaphore = yield* Semaphore.make(1);
+  const credentialFingerprint = antigravityUsageCredentialFingerprint(options.instanceId);
+
+  const clear = Ref.set(cacheRef, null);
+
+  const runProbe = Effect.gen(function* () {
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-usage-cwd-" });
+    const { spawn } = yield* options.prepareSpawn(cwd);
+    return yield* runIsolatedAntigravityUsageProbe({
+      spawner,
+      fileSystem,
+      path,
+      command: spawn.command,
+      cwd,
+      env: spawn.env,
+      profileDirectory: options.profileDirectory,
+      credentialFingerprint,
+    });
   }).pipe(Effect.scoped);
 
   const probe: Effect.Effect<ServerProviderUsageLimits | undefined> = probeSemaphore.withPermits(1)(
@@ -198,6 +279,7 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
       return {
         checkedAt,
+        credentialFingerprint,
         windows: [],
         unavailable: {
           reason: "probeFailed",
@@ -217,62 +299,68 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
 export function makeStandaloneAntigravityCliUsageProbe(options: {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly environment: NodeJS.ProcessEnv;
+  readonly fileSystem?: FileSystem.FileSystem | undefined;
+  readonly path?: Path.Path | undefined;
 }) {
-  let cached: CachedProbe | null = null;
-  const lock = Semaphore.makeUnsafe(1);
+  const cachedByInstance = new Map<string, CachedProbe>();
+  const locksByInstance = new Map<string, Semaphore.Semaphore>();
 
-  const probe = Effect.fn("makeStandaloneAntigravityCliUsageProbe.probe")(function* (
-    binaryPath?: string,
-  ) {
+  const instanceLock = (key: string) => {
+    let lock = locksByInstance.get(key);
+    if (!lock) {
+      lock = Semaphore.makeUnsafe(1);
+      locksByInstance.set(key, lock);
+    }
+    return lock;
+  };
+
+  const probe = Effect.fn("makeStandaloneAntigravityCliUsageProbe.probe")(function* (input?: {
+    readonly instanceId?: string;
+    readonly profileDirectory?: string;
+    readonly binaryPath?: string;
+  }) {
+    const cacheKey = input?.instanceId?.trim() || "antigravity-local";
+    const credentialFingerprint = antigravityUsageCredentialFingerprint(input?.instanceId);
     const now = yield* Clock.currentTimeMillis;
-    if (cached !== null && cached.expiresAt > now) {
+    const cached = cachedByInstance.get(cacheKey);
+    if (cached !== undefined && cached.expiresAt > now) {
       return cached.limits;
     }
-    const command = binaryPath?.trim() || "agy";
-    const runProbe = Effect.gen(function* () {
-      const child = yield* options.spawner.spawn(
-        ChildProcess.make(
-          command,
-          ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
-          {
-            env: options.environment,
-            extendEnv: false,
-            shell: false,
-          },
-        ),
-      );
-      const [stdout, exitCode] = yield* Effect.all(
-        [
-          child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-          child.exitCode,
-          Stream.runDrain(child.stderr).pipe(Effect.ignore),
-        ],
-        { concurrency: "unbounded" },
-      );
-      if (exitCode !== 0) {
-        return undefined;
-      }
-      const checkedAt = DateTime.formatIso(yield* DateTime.now);
-      return parseAntigravityCliUsageJson(stdout, checkedAt);
+    const command = input?.binaryPath?.trim() || "agy";
+    const fileSystem =
+      options.fileSystem ?? Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+    const path = options.path ?? Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
+    const runProbe = runIsolatedAntigravityUsageProbe({
+      spawner: options.spawner,
+      fileSystem,
+      path,
+      command,
+      env: {
+        ...options.environment,
+        AGY_ACP_FORCE_FILE_STORAGE: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      },
+      profileDirectory: input?.profileDirectory,
+      credentialFingerprint,
     }).pipe(
-      Effect.scoped,
       Effect.timeoutOption(USAGE_COMMAND_TIMEOUT_MS),
       Effect.map((option) => (Option.isSome(option) ? option.value : undefined)),
       Effect.orElseSucceed(() => undefined),
     );
 
-    const limits = yield* lock.withPermits(1)(
+    const limits = yield* instanceLock(cacheKey).withPermits(1)(
       Effect.gen(function* () {
         const currentNow = yield* Clock.currentTimeMillis;
-        if (cached !== null && cached.expiresAt > currentNow) {
-          return cached.limits;
+        const currentCached = cachedByInstance.get(cacheKey);
+        if (currentCached !== undefined && currentCached.expiresAt > currentNow) {
+          return currentCached.limits;
         }
         const probed = yield* runProbe;
         if (probed !== undefined) {
-          cached = {
+          cachedByInstance.set(cacheKey, {
             limits: probed,
             expiresAt: currentNow + USAGE_CACHE_TTL_MS,
-          };
+          });
         }
         return probed;
       }),

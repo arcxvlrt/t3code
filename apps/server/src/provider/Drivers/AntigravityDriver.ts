@@ -747,10 +747,13 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     const usageProbe = yield* makeAntigravityCliUsageProbe({
+      instanceId,
+      profileDirectory,
       prepareSpawn: (cwd) => prepareSpawn(cwd, processEnvironment),
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
     );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,

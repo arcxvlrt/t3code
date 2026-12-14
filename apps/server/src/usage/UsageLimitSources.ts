@@ -2,7 +2,9 @@ import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   HttpQuotaResponse,
   ProviderDriverKind,
+  ProviderInstanceId,
   UsageLimitSourceError,
+  type UsageLimitSourceAccount,
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
   type ServerSettings,
@@ -14,11 +16,15 @@ import {
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { hubRoutes } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -30,10 +36,12 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 
 import { makeCopilotUsageProbe } from "@t3tools/provider-acp-registry/server/copilotUsageLimits";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../config.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import { makeStandaloneAntigravityCliUsageProbe } from "../provider/antigravityCliUsageLimits.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
@@ -137,6 +145,10 @@ export const make = Effect.gen(function* () {
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const serverConfig = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+  const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
+  const digest = Option.getOrUndefined(yield* Effect.serviceOption(Digest.Digest));
   const spawnerOption = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const copilotProbe =
     spawnerOption._tag === "Some"
@@ -147,6 +159,8 @@ export const make = Effect.gen(function* () {
       ? makeStandaloneAntigravityCliUsageProbe({
           spawner: spawnerOption.value,
           environment: process.env,
+          fileSystem,
+          path,
         })
       : undefined;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
@@ -248,20 +262,63 @@ export const make = Effect.gen(function* () {
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
-    const antigravityInstance = Object.values(settings?.providerInstances ?? {}).find(
-      (instance) => instance.driver === "antigravity" && instance.enabled,
+    const antigravityInstances = Object.entries(settings?.providerInstances ?? {}).filter(
+      ([, instance]) => instance.driver === "antigravity" && instance.enabled,
     );
-    const [copilotResult, antigravityResult] = yield* Effect.all(
+    const probeAntigravityInstance = Effect.fn("UsageLimitSources.probeAntigravityInstance")(
+      function* ([instanceId, instance]: readonly [
+        string,
+        NonNullable<ServerSettings["providerInstances"][string]>,
+      ]) {
+        if (!antigravityProbe) return undefined;
+        let profileDirectory: string | undefined;
+        if (serverConfig?.stateDir && digest && path) {
+          profileDirectory = (
+            yield* resolveAntigravityInstanceDirectories(
+              serverConfig.stateDir,
+              ProviderInstanceId.make(instanceId),
+            ).pipe(
+              Effect.provideService(Digest.Digest, digest),
+              Effect.provideService(Path.Path, path),
+            )
+          ).profile;
+        }
+        const configBinaryPath =
+          "config" in instance &&
+          instance.config &&
+          typeof instance.config === "object" &&
+          "binaryPath" in instance.config &&
+          typeof instance.config.binaryPath === "string"
+            ? instance.config.binaryPath
+            : undefined;
+        const legacyBinaryPath =
+          "binaryPath" in instance && typeof instance.binaryPath === "string"
+            ? instance.binaryPath
+            : undefined;
+        const limits = yield* antigravityProbe.probe({
+          instanceId,
+          ...(profileDirectory !== undefined ? { profileDirectory } : {}),
+          ...(configBinaryPath || legacyBinaryPath
+            ? { binaryPath: configBinaryPath ?? legacyBinaryPath }
+            : {}),
+        });
+        if (limits === undefined || limits.unavailable) return undefined;
+        return {
+          id: instanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          models: [],
+          usageLimits: limits,
+        } satisfies UsageLimitSourceAccount;
+      },
+    );
+    const [copilotResult, antigravityResults] = yield* Effect.all(
       [
         copilotProbe ? copilotProbe.probe : Effect.undefined,
-        antigravityProbe && antigravityInstance
-          ? antigravityProbe.probe(
-              "binaryPath" in antigravityInstance &&
-                typeof antigravityInstance.binaryPath === "string"
-                ? antigravityInstance.binaryPath
-                : undefined,
-            )
-          : Effect.undefined,
+        antigravityProbe && antigravityInstances.length > 0
+          ? Effect.forEach(antigravityInstances, probeAntigravityInstance, {
+              concurrency: "unbounded",
+            })
+          : Effect.succeed<ReadonlyArray<UsageLimitSourceAccount | undefined>>([]),
       ],
       { concurrency: "unbounded" },
     );
@@ -290,20 +347,16 @@ export const make = Effect.gen(function* () {
         ],
       });
     }
-    if (antigravityResult !== undefined && !antigravityResult.unavailable) {
+    const antigravityAccounts = antigravityResults.filter(
+      (account): account is UsageLimitSourceAccount => account !== undefined,
+    );
+    if (antigravityAccounts.length > 0) {
       extraSnapshots.push({
         id: "antigravity-local" as UsageLimitSourceId,
         kind: "http",
         label: "Antigravity",
-        checkedAt: antigravityResult.checkedAt,
-        accounts: [
-          {
-            id: "antigravity-local",
-            driver: ProviderDriverKind.make("antigravity"),
-            models: [],
-            usageLimits: antigravityResult,
-          },
-        ],
+        checkedAt: antigravityAccounts[0]!.usageLimits.checkedAt,
+        accounts: antigravityAccounts,
       });
     }
     const allSnapshots: ReadonlyArray<UsageLimitSourceSnapshot> = [...snapshots, ...extraSnapshots];
@@ -339,12 +392,22 @@ export const make = Effect.gen(function* () {
     return result;
   }, refreshLock.withPermits(1));
 
-  yield* settingsService.streamChanges.pipe(
-    Stream.map((settings) => settings.usageLimitSources),
-    Stream.changes,
-    Stream.runForEach(() => refresh),
-    Effect.forkScoped,
-  );
+  yield* Stream.merge(
+    settingsService.streamChanges.pipe(
+      Stream.map((settings) => settings.usageLimitSources),
+      Stream.changes,
+    ),
+    settingsService.streamChanges.pipe(
+      Stream.map((settings) =>
+        JSON.stringify(
+          Object.entries(settings.providerInstances ?? {})
+            .filter(([, instance]) => instance.driver === "antigravity")
+            .map(([id, instance]) => [id, instance.enabled, instance.config]),
+        ),
+      ),
+      Stream.changes,
+    ),
+  ).pipe(Stream.runForEach(() => refresh), Effect.forkScoped);
 
   const interval = settingsService.getSettings.pipe(
     Effect.map(
