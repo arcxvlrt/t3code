@@ -2766,6 +2766,16 @@ button,
   }
 }
 
+@media (pointer: coarse) {
+  :root {
+    --glass-blur: 0px !important;
+  }
+}
+
+.messages-timeline-scroll {
+  contain: layout style;
+}
+
 @media (prefers-reduced-transparency: reduce) {
   [data-slot="sheet-popup"],
   .dropdown-glass {

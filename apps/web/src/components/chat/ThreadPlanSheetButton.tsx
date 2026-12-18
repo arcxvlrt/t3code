@@ -62,8 +62,8 @@ export function ThreadPlanSheetButton({
         onClick={() => setOpen(true)}
         aria-label={gt`Open plan and tasks`}
         className={cn(
-          "[-webkit-app-region:no-drag] inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/55 bg-background/75 px-2.5 text-xs font-medium tracking-tight text-foreground/90 shadow-2xs backdrop-blur-md",
-          "transition-transform duration-100 ease-out hover:bg-accent/70 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "[-webkit-app-region:no-drag] inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/55 bg-background/90 px-2.5 text-xs font-medium tracking-tight text-foreground/90 shadow-2xs",
+          "transition-colors duration-100 ease-out hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         )}
       >
         <ListChecksIcon aria-hidden className="size-3.5 text-primary" />
@@ -119,7 +119,7 @@ export function ThreadPlanSheetButton({
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {gt`Steps`}
                 </h3>
-                <ul className="space-y-1.5 rounded-2xl border border-border/50 bg-background/55 p-2.5 backdrop-blur-sm">
+                <ul className="space-y-1.5 rounded-2xl border border-border/50 bg-background/90 p-2.5">
                   {taskList.steps.map((step) => (
                     <li
                       key={step.id}
@@ -183,7 +183,7 @@ export function ThreadPlanSheetButton({
                     </Button>
                   </div>
                 </div>
-                <div className="rounded-2xl border border-border/50 bg-background/60 p-4 text-sm backdrop-blur-sm">
+                <div className="rounded-2xl border border-border/50 bg-background/90 p-4 text-sm">
                   <ChatMarkdown
                     text={activePlan.markdown}
                     cwd={cwd}

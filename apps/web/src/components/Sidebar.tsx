@@ -556,7 +556,11 @@ function useSidebarThreads(input: {
   const projectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : groupSidebarThreadsByProject(
+          folderGroups,
+          [...pinnedThreads, ...activeThreads],
+          keepEmpty,
+        ).map((folder) => {
           const collapsed = !resolveProjectExpanded(
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
@@ -581,9 +585,8 @@ function useSidebarThreads(input: {
           };
         });
   const orderedThreads = [
-    ...pinnedThreads,
     ...(projectFolders === null
-      ? activeThreads
+      ? [...pinnedThreads, ...activeThreads]
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
@@ -1408,12 +1411,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
-      : null,
+    folderGroups:
+      boringSidebarEnabled || !isElectron
+        ? scopedProjectGroups.length === 0
+          ? // An archived project keeps a folder for its active threads, below the rest.
+            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          : scopedProjectGroups
+        : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
@@ -3720,8 +3724,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     ];
                     for (const item of sidebarListItems) {
                       if (item.kind === "thread") {
-                        // Folders draw active rows in their own place below.
-                        if (projectFolders !== null && item.section === "active") continue;
+                        // Folders draw pinned and active rows inside each project card below.
+                        if (
+                          projectFolders !== null &&
+                          (item.section === "active" || item.section === "pinned")
+                        )
+                          continue;
                         items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
                         continue;
                       }
@@ -3729,57 +3737,84 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         for (const folder of projectFolders) {
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
+                          const hasBodyRows =
+                            folder.threads.length > 0 || showMore || folder.canShowLess;
                           items.push(
-                            <SidebarProjectFolderHeader
+                            <li
                               key={`project-folder:${folder.group.projectKey}`}
-                              group={folder.group}
-                              collapsed={folder.collapsed}
-                              hiddenThreads={folder.hiddenThreads}
-                              onToggle={toggleProjectFolder}
-                              onNewThread={startThreadInProjectFolder}
-                              onContextMenu={handleProjectFolderContextMenu}
-                            />,
+                              data-testid="sidebar-project-card"
+                              className="mb-2 list-none rounded-xl border border-border/50 bg-card/55 p-1 last:mb-0"
+                            >
+                              <ul role="presentation" className="flex flex-col gap-px">
+                                <SidebarProjectFolderHeader
+                                  group={folder.group}
+                                  collapsed={folder.collapsed}
+                                  hiddenThreads={folder.hiddenThreads}
+                                  onToggle={toggleProjectFolder}
+                                  onNewThread={startThreadInProjectFolder}
+                                  onContextMenu={handleProjectFolderContextMenu}
+                                />
+                                {hasBodyRows ? (
+                                  <li className="list-none">
+                                    <ul
+                                      role="presentation"
+                                      className="mt-0.5 ml-3 flex flex-col gap-px border-l border-border/45 pl-1.5"
+                                    >
+                                      {folder.threads.map((thread) => {
+                                        const threadKey = scopedThreadKey(
+                                          scopeThreadRef(thread.environmentId, thread.id),
+                                        );
+                                        return renderThreadRow(
+                                          thread,
+                                          sectionByThreadKey.get(threadKey) ?? "active",
+                                          folderRow,
+                                        );
+                                      })}
+                                      {showMore || folder.canShowLess ? (
+                                        <li
+                                          key={`project-folder-more:${folder.group.projectKey}`}
+                                          className="list-none"
+                                        >
+                                          <button
+                                            type="button"
+                                            data-sidebar-row={`${folderRow}:more`}
+                                            data-sidebar-parent={folderRow}
+                                            onClick={() =>
+                                              toggleProjectFolderShowAll(folder.group.projectKey)
+                                            }
+                                            className={REVEAL_ROW_CLASS_NAME}
+                                          >
+                                            <ChevronDownIcon
+                                              aria-hidden
+                                              className={cn(
+                                                "size-4 shrink-0",
+                                                !showMore && "rotate-180",
+                                              )}
+                                            />
+                                            {showMore
+                                              ? gt`${plural(
+                                                  { count: folder.hiddenThreads.length },
+                                                  {
+                                                    one: part`Show ${{ count: folder.hiddenThreads.length }} more`,
+                                                    other: part`Show ${{ count: folder.hiddenThreads.length }} more`,
+                                                  },
+                                                )}`
+                                              : gt`Show less`}
+                                          </button>
+                                        </li>
+                                      ) : null}
+                                    </ul>
+                                  </li>
+                                ) : null}
+                              </ul>
+                            </li>,
                           );
-                          for (const thread of folder.threads) {
-                            items.push(renderThreadRow(thread, "active", folderRow));
-                          }
-                          if (showMore || folder.canShowLess) {
-                            items.push(
-                              <li
-                                key={`project-folder-more:${folder.group.projectKey}`}
-                                className="list-none"
-                              >
-                                <button
-                                  type="button"
-                                  data-sidebar-row={`${folderRow}:more`}
-                                  data-sidebar-parent={folderRow}
-                                  onClick={() =>
-                                    toggleProjectFolderShowAll(folder.group.projectKey)
-                                  }
-                                  className={REVEAL_ROW_CLASS_NAME}
-                                >
-                                  <ChevronDownIcon
-                                    aria-hidden
-                                    className={cn("size-4 shrink-0", !showMore && "rotate-180")}
-                                  />
-                                  {showMore
-                                    ? gt`${plural(
-                                        { count: folder.hiddenThreads.length },
-                                        {
-                                          one: part`Show ${{ count: folder.hiddenThreads.length }} more`,
-                                          other: part`Show ${{ count: folder.hiddenThreads.length }} more`,
-                                        },
-                                      )}`
-                                    : gt`Show less`}
-                                </button>
-                              </li>,
-                            );
-                          }
                         }
                         continue;
                       }
                       switch (item.marker) {
                         case "pinned-header":
+                          if (projectFolders !== null) break;
                           items.push(
                             <SidebarDragBoundary
                               key="pinned-header"
@@ -3791,6 +3826,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                         case "pinned-divider":
+                          if (projectFolders !== null) break;
                           items.push(
                             <SidebarDragBoundary
                               key="pinned-divider"

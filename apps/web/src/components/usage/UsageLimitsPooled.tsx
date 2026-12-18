@@ -729,7 +729,7 @@ export function UsageLimitsPooled({
       {quotaSources.map((source) => (
         <section
           key={source.key}
-          className="space-y-3 rounded-2xl border border-border/55 bg-card/75 p-4 shadow-xs backdrop-blur-md"
+          className="space-y-3 rounded-2xl border border-border/55 bg-card/90 p-4 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold tracking-tight">{source.label}</h2>

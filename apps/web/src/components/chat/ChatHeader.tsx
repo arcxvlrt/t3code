@@ -20,6 +20,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
@@ -57,6 +58,8 @@ interface ChatHeaderProps {
   parentThreadLink: { threadId: ThreadId; title: string } | null;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
+  rightControlsInset?: "panel-open" | "root-controls" | "none" | undefined;
+  trailing?: ReactNode | undefined;
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
@@ -82,6 +85,8 @@ export const ChatHeader = memo(function ChatHeader({
   parentThreadLink,
   onOpenThread,
   rightPanelOpen,
+  rightControlsInset,
+  trailing,
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
@@ -253,12 +258,18 @@ export const ChatHeader = memo(function ChatHeader({
       titleButtonRef.current?.focus({ preventScroll: true });
     }
   };
+  const resolvedRightInset =
+    rightControlsInset ?? (rightPanelOpen ? "panel-open" : "root-controls");
   return (
     <div
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        resolvedRightInset === "panel-open"
+          ? "pr-12"
+          : resolvedRightInset === "root-controls"
+            ? "pr-32"
+            : null,
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -412,6 +423,7 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {trailing}
     </div>
   );
 });

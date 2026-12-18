@@ -344,6 +344,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
+import { HeaderUsageLimits } from "./usage/HeaderUsageLimits";
 import { ThreadPlanSheetButton } from "./chat/ThreadPlanSheetButton";
 import { registerOrchestrationDispatcher } from "./orchestration/orchestrationStudioBus";
 import { useSideChat } from "./chat/useSideChat";
@@ -3789,23 +3790,35 @@ export default function ChatView(props: ChatViewProps) {
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
+              rightControlsInset={
+                inlineRightPanelOwnsTitleBar
+                  ? "panel-open"
+                  : !rightPanelControlsInPanel
+                    ? "root-controls"
+                    : "none"
+              }
+              trailing={
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <HeaderUsageLimits />
+                  {activeThreadRef ? (
+                    <ThreadPlanSheetButton
+                      taskList={findLatestTaskList(serverProjection)}
+                      proposedPlans={(serverProjection?.plans ?? []).filter(
+                        (plan): plan is Extract<typeof plan, { readonly kind: "proposed_plan" }> =>
+                          plan.kind === "proposed_plan" && plan.status !== "superseded",
+                      )}
+                      cwd={activeWorkspaceRoot ?? undefined}
+                      threadRef={activeThreadRef}
+                    />
+                  ) : null}
+                </div>
+              }
               onNewThreadInProject={handleNewThreadInActiveProjectStable}
               {...(activeDraftLogicalProjectKey
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
             />
-            {activeThreadRef ? (
-              <ThreadPlanSheetButton
-                taskList={findLatestTaskList(serverProjection)}
-                proposedPlans={(serverProjection?.plans ?? []).filter(
-                  (plan): plan is Extract<typeof plan, { readonly kind: "proposed_plan" }> =>
-                    plan.kind === "proposed_plan" && plan.status !== "superseded",
-                )}
-                cwd={activeWorkspaceRoot ?? undefined}
-                threadRef={activeThreadRef}
-              />
-            ) : null}
           </header>
         )}
 
